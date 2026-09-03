@@ -11,6 +11,7 @@ type ActiveModel = UnknownRecord & {
 };
 
 type ProviderAuth = UnknownRecord & {
+  auth?: unknown;
   apiKey?: unknown;
   key?: unknown;
   headers?: unknown;
@@ -123,6 +124,11 @@ function readResolvedKey(value: unknown): string | undefined {
   return nonemptyString(value);
 }
 
+// Pi returns { auth: { apiKey, key, headers, baseUrl }, source, env }; other hosts return the fields flat.
+function readProviderAuthFields(auth: ProviderAuth): ProviderAuth {
+  return isRecord(auth.auth) ? (auth.auth as ProviderAuth) : auth;
+}
+
 export async function resolveSearchProvider(
   ctx: unknown,
   signal?: AbortSignal,
@@ -164,9 +170,10 @@ export async function resolveSearchProvider(
       throw credentialsError(providerId, "getProviderAuth returned an invalid result");
     }
     if (auth) {
-      apiKey = readResolvedKey(auth.apiKey) ?? readResolvedKey(auth.key);
-      resolvedHeaders = readHeaders(auth.headers, "resolved provider auth");
-      baseUrl = nonemptyString(auth.baseUrl) ?? baseUrl;
+      const fields = readProviderAuthFields(auth);
+      apiKey = readResolvedKey(fields.apiKey) ?? readResolvedKey(fields.key);
+      resolvedHeaders = readHeaders(fields.headers, "resolved provider auth");
+      baseUrl = nonemptyString(fields.baseUrl) ?? baseUrl;
     }
   } else {
     let combinedKeyResolved = false;

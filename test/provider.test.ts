@@ -62,6 +62,44 @@ describe("resolveSearchProvider", () => {
     });
   });
 
+  test("reads Pi's nested auth envelope and still resolves credentials and headers", async () => {
+    const resolved = await resolveSearchProvider({
+      model: model({
+        headers: {
+          "x-model-only": "model-value",
+          "x-shared": "from-model",
+        },
+      }),
+      modelRegistry: {
+        getProviderAuth() {
+          return {
+            auth: {
+              apiKey: "pi-nested-key",
+              baseUrl: "https://auth.example/v1/",
+              headers: {
+                "x-auth-only": "auth-value",
+                "x-shared": "from-auth",
+              },
+            },
+            source: "stored credential",
+          };
+        },
+      },
+    });
+
+    expect(resolved).toEqual({
+      provider: "openai",
+      model: "gpt-5.4",
+      baseUrl: "https://auth.example/v1/",
+      apiKey: "pi-nested-key",
+      headers: {
+        "x-model-only": "model-value",
+        "x-shared": "from-auth",
+        "x-auth-only": "auth-value",
+      },
+    });
+  });
+
   test("normalizes mixed-case header collisions so resolved auth wins once", async () => {
     const resolved = await resolveSearchProvider({
       model: model({
@@ -87,7 +125,9 @@ describe("resolveSearchProvider", () => {
       "x-model": "model-value",
       "x-auth": "auth-value",
     });
-    expect(Object.keys(resolved.headers).filter((name) => name === "authorization")).toHaveLength(1);
+    expect(
+      Object.keys(resolved.headers).filter((name) => name === "authorization"),
+    ).toHaveLength(1);
   });
 
   test("uses the Pi legacy key field and model base URL when auth does not override them", async () => {
@@ -106,7 +146,9 @@ describe("resolveSearchProvider", () => {
   });
 
   test("uses the OMP combined resolver result without calling the fallback", async () => {
-    const activeModel = model({ headers: { "x-shared": "model", "x-model": "yes" } });
+    const activeModel = model({
+      headers: { "x-shared": "model", "x-model": "yes" },
+    });
     let combinedModel: unknown;
     let fallbackCalls = 0;
 
@@ -225,20 +267,19 @@ describe("resolveSearchProvider", () => {
   });
 
   test("rejects when there is no active model", async () => {
-    await expect(
-      resolveSearchProvider({ modelRegistry: {} }),
-    ).rejects.toThrow(/Missing active model/);
+    await expect(resolveSearchProvider({ modelRegistry: {} })).rejects.toThrow(
+      /Missing active model/,
+    );
   });
 
-  test.each([
-    ["openai-completions"],
-    ["openai-codex-responses"],
-    [undefined],
-  ])("rejects unsupported active model API %p", async (api) => {
-    await expect(
-      resolveSearchProvider({ model: model({ api }), modelRegistry: {} }),
-    ).rejects.toThrow(/requires "openai-responses"/);
-  });
+  test.each([["openai-completions"], ["openai-codex-responses"], [undefined]])(
+    "rejects unsupported active model API %p",
+    async (api) => {
+      await expect(
+        resolveSearchProvider({ model: model({ api }), modelRegistry: {} }),
+      ).rejects.toThrow(/requires "openai-responses"/);
+    },
+  );
 
   test.each([
     ["model id", { id: "  " }, /Missing active model id/],
@@ -261,14 +302,19 @@ describe("resolveSearchProvider", () => {
   test.each([
     [
       "resolved Pi headers container",
-      { model: model(), modelRegistry: { getProviderAuth: () => ({ headers: 42 }) } },
+      {
+        model: model(),
+        modelRegistry: { getProviderAuth: () => ({ headers: 42 }) },
+      },
       /resolved provider auth headers are not an object/,
     ],
     [
       "resolved Pi header value",
       {
         model: model(),
-        modelRegistry: { getProviderAuth: () => ({ headers: { authorization: 42 } }) },
+        modelRegistry: {
+          getProviderAuth: () => ({ headers: { authorization: 42 } }),
+        },
       },
       /resolved provider auth header "authorization" is not a string/,
     ],
@@ -277,7 +323,10 @@ describe("resolveSearchProvider", () => {
       {
         model: model(),
         modelRegistry: {
-          getApiKeyAndHeaders: () => ({ ok: true, headers: { authorization: false } }),
+          getApiKeyAndHeaders: () => ({
+            ok: true,
+            headers: { authorization: false },
+          }),
         },
       },
       /resolved provider auth header "authorization" is not a string/,
@@ -296,7 +345,9 @@ describe("resolveSearchProvider", () => {
 
   test("sanitizes Pi resolver failures while retaining provider context", async () => {
     const upstreamSecret = "Bearer upstream-secret-value";
-    const upstream = new Error(`credential helper failed with ${upstreamSecret}`);
+    const upstream = new Error(
+      `credential helper failed with ${upstreamSecret}`,
+    );
     const error = await rejectionOf(
       resolveSearchProvider({
         model: model({ provider: "enterprise" }),
@@ -345,7 +396,9 @@ describe("resolveSearchProvider", () => {
 
   test("sanitizes OMP fallback resolver errors", async () => {
     const upstreamSecret = "keychain-secret-value";
-    const upstream = new Error(`keychain locked while reading ${upstreamSecret}`);
+    const upstream = new Error(
+      `keychain locked while reading ${upstreamSecret}`,
+    );
     const error = await rejectionOf(
       resolveSearchProvider({
         model: model(),
