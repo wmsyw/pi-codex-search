@@ -37,7 +37,7 @@ export default function codexSearchExtension(pi: ExtensionAPI): void {
 		name: "codex_search",
 		label: "Codex Search",
 		description:
-			"Search the public web through the active OpenAI Responses provider and return a synthesized answer with sources.",
+			"Search the public web through an OpenAI Responses provider (gpt-5.6-luna) and return a synthesized answer with sources.",
 		promptSnippet: "Search current external information with Codex Search.",
 		promptGuidelines: [
 			"Use codex_search for current external information, and cite source URLs returned in its output or results.",

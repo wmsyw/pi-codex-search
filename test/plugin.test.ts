@@ -49,7 +49,7 @@ describe("codex_search extension", () => {
 		expect(tool).toBeDefined();
 		expect(tool.name).toBe("codex_search");
 		expect(tool.label).toBe("Codex Search");
-		expect(tool.description).toContain("active OpenAI Responses provider");
+		expect(tool.description).toContain("gpt-5.6-luna");
 		expect(tool.promptSnippet).toContain("Codex Search");
 		expect(tool.promptGuidelines).toEqual([
 			"Use codex_search for current external information, and cite source URLs returned in its output or results.",
@@ -173,7 +173,7 @@ describe("codex_search extension", () => {
 			const payload = JSON.parse(String(requests[0]?.init?.body)) as Record<string, unknown>;
 			expect(payload).toEqual({
 				id: expect.any(String),
-				model: "gpt-5-search",
+				model: "gpt-5.6-luna",
 				input: "What changed today?",
 				commands: {
 					search_query: [
@@ -196,7 +196,7 @@ describe("codex_search extension", () => {
 			]);
 			expect(result.details).toEqual({
 				provider: "openai",
-				model: "gpt-5-search",
+				model: "gpt-5.6-luna",
 				results,
 			});
 			expect(result.details).not.toHaveProperty("apiKey");
@@ -205,40 +205,65 @@ describe("codex_search extension", () => {
 		}
 	});
 
-	test("rejects execution when the active model does not use the Responses API", async () => {
+	test("searches via a catalog responses model when the active model uses another API", async () => {
 		const [tool] = registerExtension();
 		const originalFetch = globalThis.fetch;
-		let fetchCalled = false;
-		globalThis.fetch = (async () => {
-			fetchCalled = true;
-			throw new Error("fetch must not be called for an incompatible active API");
+		const requests: Array<{ input: Parameters<typeof fetch>[0]; init?: Parameters<typeof fetch>[1] }> = [];
+
+		globalThis.fetch = (async (
+			input: Parameters<typeof fetch>[0],
+			init?: Parameters<typeof fetch>[1],
+		) => {
+			requests.push({ input, init });
+			return new Response(JSON.stringify({ output: "Answer from the responses catalog model." }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
 		}) as typeof fetch;
 
 		try {
-			await expect(
-				tool.execute(
-					"tool-call-2",
-					{ query: "This must fail before fetching" },
-					new AbortController().signal,
-					undefined,
-					{
-						model: {
-							api: "openai-completions",
-							id: "legacy-model",
+			const context = {
+				model: {
+					api: "anthropic-messages",
+					id: "claude-chat",
+					provider: "anthropic",
+					baseUrl: "https://api.anthropic.test/v1",
+				},
+				modelRegistry: {
+					getAvailable: () => [
+						{
+							api: "openai-responses",
+							id: "gpt-5.6-luna",
 							provider: "openai",
 							baseUrl: "https://api.example.test/v1",
 						},
-						modelRegistry: {
-							async getProviderAuth() {
-								return {};
-							},
-						},
+					],
+					async getProviderAuth(provider: string) {
+						expect(provider).toBe("openai");
+						return { apiKey: "catalog-key" };
 					},
-				),
-			).rejects.toThrow(
-				'Wrong active model API: codex_search requires "openai-responses", received "openai-completions"',
+				},
+			};
+
+			const result = await tool.execute(
+				"tool-call-3",
+				{ query: "What changed?" },
+				new AbortController().signal,
+				undefined,
+				context,
 			);
-			expect(fetchCalled).toBe(false);
+
+			expect(requests).toHaveLength(1);
+			expect(String(requests[0]?.input)).toBe("https://api.example.test/v1/alpha/search");
+			const payload = JSON.parse(String(requests[0]?.init?.body)) as Record<string, unknown>;
+			expect(payload.model).toBe("gpt-5.6-luna");
+			const headers = new Headers(requests[0]?.init?.headers);
+			expect(headers.get("authorization")).toBe("Bearer catalog-key");
+			expect(result.details).toEqual({
+				provider: "openai",
+				model: "gpt-5.6-luna",
+				results: undefined,
+			});
 		} finally {
 			globalThis.fetch = originalFetch;
 		}

@@ -1,17 +1,17 @@
 # pi-codex-search
 
-`pi-codex-search` 为 Pi 与 OMP 提供同一个 `codex_search` 工具：使用当前激活的 OpenAI Responses 模型，通过其 provider 的 Codex Search 接口查询公开网页，并返回综合答案与来源。
+`pi-codex-search` 为 Pi 与 OMP 提供同一个 `codex_search` 工具：自动检测宿主中可用的 OpenAI Responses 接口，始终用其 provider 的 `gpt-5.6-luna` 通过 Codex Search 接口查询公开网页，并返回综合答案与来源。当前激活的聊天模型不再影响搜索。
 
-> 本扩展不会自行选择 provider，也不会把密钥写入配置。调用前，请在宿主中选好要使用的 `openai-responses` 模型；已知的已配置凭据会在 HTTP 错误消息中脱敏，宿主侧错误则使用通用描述。
+> 本扩展不会自行写入或修改配置。凭据全部来自宿主已配置的 provider 认证；已知的已配置凭据会在 HTTP 错误消息中脱敏，宿主侧错误则使用通用描述。
 
 ## 前置条件
 
 - 已安装 **Pi** 或 **OMP**。
-- 已配置一个当前激活的 `openai-responses` 模型。
-- 该模型的 `baseUrl` 对应服务必须支持 `POST /v1/alpha/search`。例如，若 `baseUrl` 为 `https://example.invalid/v1`，扩展会请求 `https://example.invalid/v1/alpha/search`；末尾的 `/responses` 也会被规范化移除。
+- 宿主中至少有一个已完成认证配置的 `openai-responses` provider（激活模型本身使用该 API，或目录中存在该 API 的模型）。目录中的 `openai` provider 即包含 `gpt-5.6-luna`。
+- 所选 provider 的 `baseUrl` 对应服务必须支持 `POST /v1/alpha/search`。例如，若 `baseUrl` 为 `https://example.invalid/v1`，扩展会请求 `https://example.invalid/v1/alpha/search`；末尾的 `/responses` 也会被规范化移除。
 - Bun `>=1.3.14`（从源码开发或运行项目检查命令时需要）。
 
-扩展只复用**当前激活模型**的 `provider`、`model`、`baseUrl` 与宿主解析出的凭据；它不是任意 provider 的通用搜索代理。
+扩展复用宿主已配置的 `provider`、`baseUrl` 与凭据，搜索请求一律以 `model: gpt-5.6-luna` 发出；它不是任意 provider 的通用搜索代理。
 
 ## 安装
 
@@ -128,14 +128,15 @@ providers:
 
 在 OMP 中选择该模型为 active model，并按 OMP 的认证配置提供凭据。若你的 OMP 版本使用不同的模型列表外形，请保留等价的 `provider`、`id`、`api` 和 `baseUrl` 字段。
 
-## 凭据与地址解析
+## Provider 与模型选择
 
-扩展先读取 active model 的 `api`、`id`、`provider` 与 `baseUrl`，然后向该 provider 的 model registry 请求运行时认证信息：
+搜索使用的 provider 按以下顺序确定：
 
-1. 优先使用 `getProviderAuth(provider)`；
-2. 否则使用 `getApiKeyAndHeaders(model)`；若该接口没有解析出 key，再回退到 `getApiKey(model, ...)`。
+1. 激活模型的 API 为 `openai-responses` 时，直接使用该模型所属 provider（即使聊天用的是其他模型 id，搜索仍发 `gpt-5.6-luna`）。
+2. 否则扫描宿主模型目录（先 `getAvailable()`——已配置认证的模型，再 `getAll()`），筛选 API 为 `openai-responses` 的模型，优先级：恰好为 `gpt-5.6-luna` 的条目 > 激活模型所属 provider > `openai` > 目录中的第一个。
+3. 目录中没有任何 `openai-responses` 模型时，工具调用失败并返回明确错误。
 
-解析出的 auth `baseUrl`（若有）覆盖模型配置中的 `baseUrl`。请求 headers 先使用 active model headers，再合并解析出的 provider headers；同名解析结果优先。只有在最终 headers 尚无 `authorization` 时，才会把解析出的 API key 作为 `Authorization: Bearer ...` 添加。因此，provider 显式提供的 authorization header 优先于自动生成的 Bearer header。
+凭据解析与之前一致：优先 `getProviderAuth(provider)`；否则 `getApiKeyAndHeaders(model)`，未解析出 key 时回退 `getApiKey(model, ...)`。解析出的 auth `baseUrl`（若有）覆盖模型配置的 `baseUrl`。请求 headers 先合并所选模型的静态 headers，再合并解析出的 provider headers；同名解析结果优先。只有在最终 headers 尚无 `authorization` 时，才把解析出的 API key 作为 `Authorization: Bearer ...` 添加。
 
 ## `codex_search` 参数
 
@@ -162,7 +163,7 @@ providers:
 扩展向规范化后的 `<baseUrl>/alpha/search` 发送 JSON `POST` 请求。请求体包含：
 
 - 随机 `id`；
-- 当前激活模型的 `model`；
+- 固定的 `model: gpt-5.6-luna`；
 - `input: query`；
 - `commands.search_query`，其中 `q` 来自 `query`，`recency` 来自 `recencyDays`，`domains` 来自 `domains`；
 - `commands.response_length`（未提供时为 `medium`）；
@@ -173,9 +174,9 @@ providers:
 
 ## 限制
 
-- active model 的 API 必须严格为 `openai-responses`。
-- `openai-codex-responses`、其他 API 类型或不支持 `/v1/alpha/search` 的服务会被拒绝。
-- 不能在 `codex_search` 调用中指定任意 provider、model、endpoint 或凭据；必须先在 Pi/OMP 中切换 active model。
+- 激活模型或宿主目录中必须存在 `openai-responses` 的模型；否则调用失败。
+- 搜索请求的 `model` 固定为 `gpt-5.6-luna`；所选 provider 的服务端必须支持该模型 id 与 `/v1/alpha/search`。
+- 不能在 `codex_search` 调用中指定任意 provider、model、endpoint 或凭据；provider 由上述检测顺序决定。
 - 搜索服务、网络、宿主认证 resolver 或 provider headers 出错时，工具调用会返回错误，不会静默改用另一个 provider。
 
 ## 开发

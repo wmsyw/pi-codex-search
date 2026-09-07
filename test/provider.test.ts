@@ -10,6 +10,9 @@ const model = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+const SEARCH_MODEL = "gpt-5.6-luna";
+
+
 async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
   try {
     await promise;
@@ -51,7 +54,7 @@ describe("resolveSearchProvider", () => {
     expect(requestedProvider).toBe("openai");
     expect(resolved).toEqual({
       provider: "openai",
-      model: "gpt-5.4",
+      model: SEARCH_MODEL,
       baseUrl: "https://auth.example/responses/",
       apiKey: "pi-api-key",
       headers: {
@@ -89,7 +92,7 @@ describe("resolveSearchProvider", () => {
 
     expect(resolved).toEqual({
       provider: "openai",
-      model: "gpt-5.4",
+      model: SEARCH_MODEL,
       baseUrl: "https://auth.example/v1/",
       apiKey: "pi-nested-key",
       headers: {
@@ -176,7 +179,7 @@ describe("resolveSearchProvider", () => {
     expect(fallbackCalls).toBe(0);
     expect(resolved).toEqual({
       provider: "openai",
-      model: "gpt-5.4",
+      model: SEARCH_MODEL,
       baseUrl: "https://combined.example/alpha",
       apiKey: "combined-key",
       headers: {
@@ -243,7 +246,7 @@ describe("resolveSearchProvider", () => {
 
     expect(authProvider).toBe("live-provider");
     expect(resolved.provider).toBe("live-provider");
-    expect(resolved.model).toBe("live-responses-model");
+    expect(resolved.model).toBe(SEARCH_MODEL);
     expect(resolved.baseUrl).toBe("https://live.example/v1");
   });
 
@@ -259,7 +262,7 @@ describe("resolveSearchProvider", () => {
 
     expect(resolved).toEqual({
       provider: "local",
-      model: "gpt-5.4",
+      model: SEARCH_MODEL,
       baseUrl: "http://127.0.0.1:9000",
       apiKey: undefined,
       headers: { "x-local-auth": "session" },
@@ -273,17 +276,75 @@ describe("resolveSearchProvider", () => {
   });
 
   test.each([["openai-completions"], ["openai-codex-responses"], [undefined]])(
-    "rejects unsupported active model API %p",
+    "falls back to a catalog openai-responses model when the active API is %p",
     async (api) => {
-      await expect(
-        resolveSearchProvider({ model: model({ api }), modelRegistry: {} }),
-      ).rejects.toThrow(/requires "openai-responses"/);
+      const resolved = await resolveSearchProvider({
+        model: model({ api, id: "chat-model", provider: "other" }),
+        modelRegistry: {
+          getAvailable: () => [model({ id: "gpt-5.6-sol", provider: "catalog" })],
+          getProviderAuth(provider: string) {
+            expect(provider).toBe("catalog");
+            return { apiKey: "catalog-key" };
+          },
+        },
+      });
+
+      expect(resolved.provider).toBe("catalog");
+      expect(resolved.model).toBe(SEARCH_MODEL);
+      expect(resolved.baseUrl).toBe("https://model.example/v1");
+      expect(resolved.apiKey).toBe("catalog-key");
     },
   );
 
+  test("prefers the exact search model entry, then the active provider, then openai, then first", async () => {
+    const lunaElsewhere = model({ id: "gpt-5.6-luna", provider: "elsewhere" });
+    const activeProviderMatch = model({ id: "active-provider-model", provider: "active-provider" });
+    const openaiMatch = model({ id: "openai-model", provider: "openai" });
+    const firstMatch = model({ id: "first-model", provider: "first-provider" });
+
+    const expectPick = async (
+      catalog: Record<string, unknown>[],
+      active: Record<string, unknown>,
+      expectedProvider: string,
+    ) => {
+      const resolved = await resolveSearchProvider({
+        model: active,
+        modelRegistry: {
+          getAvailable: () => catalog,
+          getProviderAuth: (provider: string) => ({ apiKey: `key-${provider}` }),
+        },
+      });
+      expect(resolved.provider).toBe(expectedProvider);
+      expect(resolved.model).toBe(SEARCH_MODEL);
+    };
+
+    await expectPick(
+      [firstMatch, lunaElsewhere, activeProviderMatch],
+      model({ api: "anthropic-messages", id: "chat", provider: "active-provider" }),
+      "elsewhere",
+    );
+    await expectPick(
+      [firstMatch, openaiMatch],
+      model({ api: "anthropic-messages", id: "chat", provider: "active-provider" }),
+      "openai",
+    );
+    await expectPick([firstMatch], model({ api: "anthropic-messages", id: "chat", provider: "none" }), "first-provider");
+  });
+
+  test("rejects when no openai-responses model exists anywhere", async () => {
+    await expect(
+      resolveSearchProvider({
+        model: model({ api: "anthropic-messages", id: "chat" }),
+        modelRegistry: {
+          getAvailable: () => [model({ api: "openai-completions", id: "legacy" })],
+        },
+      }),
+    ).rejects.toThrow(/No usable openai-responses model/);
+  });
+
   test.each([
-    ["model id", { id: "  " }, /Missing active model id/],
-    ["provider id", { provider: undefined }, /Missing active model provider/],
+    ["model id", { id: "  " }, /Missing search model id/],
+    ["provider id", { provider: undefined }, /Missing search model provider/],
   ])("rejects a missing %s", async (_name, overrides, expected) => {
     await expect(
       resolveSearchProvider({ model: model(overrides), modelRegistry: {} }),
@@ -337,7 +398,7 @@ describe("resolveSearchProvider", () => {
         model: model({ headers: { "x-model": null } }),
         modelRegistry: { getProviderAuth: () => ({}) },
       },
-      /active model header "x-model" is not a string/,
+      /search model header "x-model" is not a string/,
     ],
   ])("rejects malformed %s", async (_name, context, expected) => {
     await expect(resolveSearchProvider(context)).rejects.toThrow(expected);
