@@ -10,7 +10,7 @@ const model = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const SEARCH_MODEL = "gpt-5.6-luna";
+const SEARCH_MODEL = "gpt-6-luna";
 
 
 async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
@@ -297,7 +297,7 @@ describe("resolveSearchProvider", () => {
   );
 
   test("prefers the exact search model entry, then the active provider, then openai, then first", async () => {
-    const lunaElsewhere = model({ id: "gpt-5.6-luna", provider: "elsewhere" });
+    const lunaElsewhere = model({ id: "gpt-6-luna", provider: "elsewhere" });
     const activeProviderMatch = model({ id: "active-provider-model", provider: "active-provider" });
     const openaiMatch = model({ id: "openai-model", provider: "openai" });
     const firstMatch = model({ id: "first-model", provider: "first-provider" });

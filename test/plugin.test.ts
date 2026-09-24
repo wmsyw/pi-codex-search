@@ -49,7 +49,7 @@ describe("codex_search extension", () => {
 		expect(tool).toBeDefined();
 		expect(tool.name).toBe("codex_search");
 		expect(tool.label).toBe("Codex Search");
-		expect(tool.description).toContain("gpt-5.6-luna");
+		expect(tool.description).toContain("gpt-6-luna");
 		expect(tool.promptSnippet).toContain("Codex Search");
 		expect(tool.promptGuidelines).toEqual([
 			"Use codex_search for current external information, and cite source URLs returned in its output or results.",
@@ -173,7 +173,7 @@ describe("codex_search extension", () => {
 			const payload = JSON.parse(String(requests[0]?.init?.body)) as Record<string, unknown>;
 			expect(payload).toEqual({
 				id: expect.any(String),
-				model: "gpt-5.6-luna",
+				model: "gpt-6-luna",
 				input: "What changed today?",
 				commands: {
 					search_query: [
@@ -196,7 +196,7 @@ describe("codex_search extension", () => {
 			]);
 			expect(result.details).toEqual({
 				provider: "openai",
-				model: "gpt-5.6-luna",
+				model: "gpt-6-luna",
 				results,
 			});
 			expect(result.details).not.toHaveProperty("apiKey");
@@ -233,7 +233,7 @@ describe("codex_search extension", () => {
 					getAvailable: () => [
 						{
 							api: "openai-responses",
-							id: "gpt-5.6-luna",
+							id: "gpt-6-luna",
 							provider: "openai",
 							baseUrl: "https://api.example.test/v1",
 						},
@@ -256,12 +256,12 @@ describe("codex_search extension", () => {
 			expect(requests).toHaveLength(1);
 			expect(String(requests[0]?.input)).toBe("https://api.example.test/v1/alpha/search");
 			const payload = JSON.parse(String(requests[0]?.init?.body)) as Record<string, unknown>;
-			expect(payload.model).toBe("gpt-5.6-luna");
+			expect(payload.model).toBe("gpt-6-luna");
 			const headers = new Headers(requests[0]?.init?.headers);
 			expect(headers.get("authorization")).toBe("Bearer catalog-key");
 			expect(result.details).toEqual({
 				provider: "openai",
-				model: "gpt-5.6-luna",
+				model: "gpt-6-luna",
 				results: undefined,
 			});
 		} finally {

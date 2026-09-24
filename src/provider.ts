@@ -1,7 +1,7 @@
 import type { SearchProvider } from "./types";
 
 /** The model every search request runs on, regardless of the active chat model. */
-const SEARCH_MODEL_ID = "gpt-5.6-luna";
+const SEARCH_MODEL_ID = "gpt-6-luna";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -135,9 +135,9 @@ function readProviderAuthFields(auth: ProviderAuth): ProviderAuth {
  * Pick the responses-capable model to search through when the active chat model is unusable.
  *
  * The active model wins when it already speaks `openai-responses` — even if its provider differs
- * from the one owning `gpt-5.6-luna` — so the search keeps riding the credentials the user has
+ * from the one owning `gpt-6-luna` — so the search keeps riding the credentials the user has
  * configured for chat. Otherwise the host catalog is scanned: candidates with auth configured
- * first (getAvailable), then everything known (getAll), preferring the exact `gpt-5.6-luna`
+ * first (getAvailable), then everything known (getAll), preferring the exact `gpt-6-luna`
  * entry, then the active model's provider, then `openai`, then whichever comes first.
  */
 function pickResponsesModel(
