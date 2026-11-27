@@ -3,7 +3,6 @@ import { Type } from "typebox";
 
 import { searchCodex } from "./client.ts";
 import { resolveSearchProvider } from "./provider.ts";
-import type { CodexSearchParams } from "./types.ts";
 
 const parameters = Type.Object(
 	{
@@ -43,15 +42,14 @@ export default function codexSearchExtension(pi: ExtensionAPI): void {
 			"Use codex_search for current external information, and cite source URLs returned in its output or results.",
 		],
 		parameters,
-		async execute(toolCallId, params, signal, onUpdate, ctx) {
-			void toolCallId;
+		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			onUpdate?.({
 				content: [{ type: "text", text: "Searching current external sources…" }],
 				details: {},
 			});
 
 			const provider = await resolveSearchProvider(ctx, signal);
-			const result = await searchCodex(provider, params as CodexSearchParams, signal);
+			const result = await searchCodex(provider, params, signal);
 
 			return {
 				content: [{ type: "text", text: result.output }],

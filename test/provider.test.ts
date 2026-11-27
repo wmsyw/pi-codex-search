@@ -269,6 +269,82 @@ describe("resolveSearchProvider", () => {
     });
   });
 
+  test("prefers Pi model-level auth and honors header removals", async () => {
+    const activeModel = model({ headers: { Authorization: "static", "X-Model": "static" } });
+    const resolved = await resolveSearchProvider({
+      model: activeModel,
+      modelRegistry: {
+        getProviderAuth() {
+          throw new Error("provider-only auth misses model configuration");
+        },
+        getApiKeyAndHeaders(receivedModel: unknown) {
+          expect(receivedModel).toBe(activeModel);
+          return {
+            ok: true,
+            apiKey: "model-key",
+            baseUrl: "https://auth.example/v1",
+            headers: { authorization: null, "x-model": "configured" },
+          };
+        },
+      },
+    });
+    expect(resolved).toMatchObject({
+      apiKey: "model-key",
+      baseUrl: "https://auth.example/v1",
+      headers: { "x-model": "configured" },
+    });
+    expect(resolved.headers.authorization).toBeUndefined();
+  });
+
+  test("resolves OMP dynamic model headers without forwarding its no-auth sentinel", async () => {
+    const activeModel = model({ headers: { Authorization: "stale" } });
+    const signal = new AbortController().signal;
+    const resolved = await resolveSearchProvider({
+      model: activeModel,
+      modelRegistry: {
+        getApiKeyAndHeaders: () => ({
+          ok: true,
+          apiKey: "N/A",
+          headers: { "X-Shared": "provider", "X-Provider": "kept" },
+        }),
+        resolveModelHeaders(receivedModel: unknown, receivedSignal: unknown) {
+          expect(receivedModel).toBe(activeModel);
+          expect(receivedSignal).toBe(signal);
+          return { "x-shared": "model" };
+        },
+      },
+    }, signal);
+    expect(resolved.apiKey).toBeUndefined();
+    expect(resolved.headers).toEqual({ "x-shared": "model", "x-provider": "kept" });
+  });
+
+  test("preserves cancellation when it happens during host auth resolution", async () => {
+    const controller = new AbortController();
+    const reason = new Error("search cancelled");
+    await expect(resolveSearchProvider({
+      model: model(),
+      modelRegistry: {
+        async getApiKeyAndHeaders() {
+          controller.abort(reason);
+          return { ok: false, error: "host failure" };
+        },
+      },
+    }, controller.signal)).rejects.toBe(reason);
+  });
+
+  test("does not scan the full catalog when a Responses model is available", async () => {
+    const resolved = await resolveSearchProvider({
+      model: model({ api: "anthropic-messages", provider: "active" }),
+      modelRegistry: {
+        getAvailable: () => [model({ provider: "configured" })],
+        getAll: () => { throw new Error("full catalog should not be needed"); },
+        getProviderAuth: (provider: string) => ({ apiKey: `key-${provider}` }),
+      },
+    });
+    expect(resolved.provider).toBe("configured");
+    expect(resolved.apiKey).toBe("key-configured");
+  });
+
   test("rejects when there is no active model", async () => {
     await expect(resolveSearchProvider({ modelRegistry: {} })).rejects.toThrow(
       /Missing active model/,
@@ -395,7 +471,7 @@ describe("resolveSearchProvider", () => {
     [
       "active model header value",
       {
-        model: model({ headers: { "x-model": null } }),
+        model: model({ headers: { "x-model": 42 } }),
         modelRegistry: { getProviderAuth: () => ({}) },
       },
       /search model header "x-model" is not a string/,

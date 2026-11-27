@@ -6,7 +6,7 @@
 
 ## 前置条件
 
-- 已安装 **Pi** 或 **OMP**。
+- 已安装 **Pi** 或 **OMP**。当前版本以 Pi `1.6.1` 和 OMP `19.2.1` 为兼容目标。
 - 宿主中至少有一个已完成认证配置的 `openai-responses` provider（激活模型本身使用该 API，或目录中存在该 API 的模型）。目录中的 `openai` provider 即包含 `gpt-6-luna`。
 - 所选 provider 的 `baseUrl` 对应服务必须支持 `POST /v1/alpha/search`。例如，若 `baseUrl` 为 `https://example.invalid/v1`，扩展会请求 `https://example.invalid/v1/alpha/search`；末尾的 `/responses` 也会被规范化移除。
 - Bun `>=1.3.14`（从源码开发或运行项目检查命令时需要）。
@@ -44,7 +44,7 @@ pi -e https://github.com/wmsyw/pi-codex-search
 更新或卸载：
 
 ```sh
-pi update --extensions
+pi update git:github.com/wmsyw/pi-codex-search
 pi remove git:github.com/wmsyw/pi-codex-search
 ```
 
@@ -65,7 +65,7 @@ omp plugin install github:wmsyw/pi-codex-search
 更新时重新执行安装命令；卸载时使用 package name：
 
 ```sh
-omp plugin install https://github.com/wmsyw/pi-codex-search
+omp plugin install github:wmsyw/pi-codex-search --force
 omp plugin uninstall pi-codex-search
 ```
 
@@ -133,10 +133,10 @@ providers:
 搜索使用的 provider 按以下顺序确定：
 
 1. 激活模型的 API 为 `openai-responses` 时，直接使用该模型所属 provider（即使聊天用的是其他模型 id，搜索仍发 `gpt-6-luna`）。
-2. 否则扫描宿主模型目录（先 `getAvailable()`——已配置认证的模型，再 `getAll()`），筛选 API 为 `openai-responses` 的模型，优先级：恰好为 `gpt-6-luna` 的条目 > 激活模型所属 provider > `openai` > 目录中的第一个。
+2. 否则先在 `getAvailable()` 的已配置模型中选择，找不到 `openai-responses` 模型时再扫描 `getAll()`。每份目录内的优先级为 `gpt-6-luna` > 激活模型所属 provider > `openai` > 第一个 Responses 模型。
 3. 目录中没有任何 `openai-responses` 模型时，工具调用失败并返回明确错误。
 
-凭据解析与之前一致：优先 `getProviderAuth(provider)`；否则 `getApiKeyAndHeaders(model)`，未解析出 key 时回退 `getApiKey(model, ...)`。解析出的 auth `baseUrl`（若有）覆盖模型配置的 `baseUrl`。请求 headers 先合并所选模型的静态 headers，再合并解析出的 provider headers；同名解析结果优先。只有在最终 headers 尚无 `authorization` 时，才把解析出的 API key 作为 `Authorization: Bearer ...` 添加。
+优先通过 `getApiKeyAndHeaders(model)` 解析该模型的凭据和请求配置，兼容旧宿主的 `getProviderAuth(provider)` 与 `getApiKey(model, ...)`。认证返回的 `baseUrl` 覆盖模型配置。Pi 的解析结果可覆盖或删除静态请求头，OMP 的模型请求头按调用解析并覆盖同名 provider 请求头。仅在最终请求头没有 `Authorization` 且解析到实际 API key 时才添加 Bearer 认证。
 
 ## `codex_search` 参数
 

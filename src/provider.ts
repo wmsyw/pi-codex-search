@@ -38,6 +38,7 @@ type ModelRegistry = UnknownRecord & {
   sessionId?: undefined,
   options?: { signal?: AbortSignal },
  ) => unknown | Promise<unknown>;
+ resolveModelHeaders?: (model: ActiveModel, signal?: AbortSignal) => unknown | Promise<unknown>;
  /** Pi / OMP registry: sync catalog reads. */
  getAvailable?: () => unknown[] | undefined;
  getAll?: () => unknown[] | undefined;
@@ -59,22 +60,24 @@ function nonemptyString(value: unknown): string | undefined {
  return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function readHeaders(value: unknown, source: string): Record<string, string> {
- if (value === undefined || value === null) return {};
+function applyHeaders(headers: Record<string, string>, value: unknown, source: string): void {
+ if (value === undefined || value === null) return;
  if (!isRecord(value)) {
   throw new Error(`Provider credentials resolution failure: ${source} headers are not an object`);
  }
 
- const headers: Record<string, string> = {};
  for (const [name, headerValue] of Object.entries(value)) {
-  if (typeof headerValue !== "string") {
+  const normalizedName = name.toLowerCase();
+  if (headerValue === null) {
+   delete headers[normalizedName];
+  } else if (typeof headerValue === "string") {
+   headers[normalizedName] = headerValue;
+  } else {
    throw new Error(
     `Provider credentials resolution failure: ${source} header ${JSON.stringify(name)} is not a string`,
    );
   }
-  headers[name.toLowerCase()] = headerValue;
  }
- return headers;
 }
 
 function isAbortError(error: unknown): error is { name: "AbortError" } {
@@ -85,13 +88,21 @@ function credentialsError(provider: string, stage: string): Error {
  return new Error(`Provider credentials resolution failure for ${JSON.stringify(provider)} during ${stage}`);
 }
 
-function errorMessage(error: unknown): string {
- if (error instanceof Error && error.message) return error.message;
- if (typeof error === "string" && error) return error;
+async function resolveCredentials<T>(
+ provider: string,
+ stage: string,
+ signal: AbortSignal | undefined,
+ resolve: () => T | Promise<T>,
+): Promise<T> {
+ signal?.throwIfAborted();
  try {
-  return JSON.stringify(error);
- } catch {
-  return String(error);
+  const result = await resolve();
+  signal?.throwIfAborted();
+  return result;
+ } catch (error) {
+  signal?.throwIfAborted();
+  if (isAbortError(error)) throw error;
+  throw credentialsError(provider, stage);
  }
 }
 
@@ -105,10 +116,8 @@ function getActiveModel(ctx: unknown): ActiveModel {
  if (isRecord(context.models) && typeof context.models.current === "function") {
   try {
    candidate = context.models.current();
-  } catch (error) {
-   throw new Error(`Missing active model: models.current() failed: ${errorMessage(error)}`, {
-    cause: error,
-   });
+  } catch {
+   throw new Error("Missing active model: models.current() failed");
   }
  }
  candidate ??= context.model;
@@ -137,47 +146,47 @@ function readProviderAuthFields(auth: ProviderAuth): ProviderAuth {
  * The active model wins when it already speaks `openai-responses` — even if its provider differs
  * from the one owning `gpt-6-luna` — so the search keeps riding the credentials the user has
  * configured for chat. Otherwise the host catalog is scanned: candidates with auth configured
- * first (getAvailable), then everything known (getAll), preferring the exact `gpt-6-luna`
- * entry, then the active model's provider, then `openai`, then whichever comes first.
+ * first (getAvailable), then everything known (getAll) if needed. Within each catalog,
+ * prefer the exact `gpt-6-luna` entry, then the active model's provider, then `openai`.
  */
 function pickResponsesModel(
  activeModel: ActiveModel,
  context: ExtensionContext,
  reason: string,
 ): ActiveModel {
- const candidates: ActiveModel[] = [];
- const seen = new Set<unknown>();
  const registry = context.modelRegistry as ModelRegistry | undefined;
- for (const list of [registry?.getAvailable?.(), registry?.getAll?.()]) {
-  if (!Array.isArray(list)) continue;
-  for (const candidate of list) {
-   if (!isRecord(candidate) || seen.has(candidate)) continue;
-   seen.add(candidate);
-   candidates.push(candidate as ActiveModel);
+ const activeProvider = nonemptyString(activeModel.provider);
+ const available = pickFromCatalog(registry?.getAvailable?.(), activeProvider);
+ if (available) return available;
+ const known = pickFromCatalog(registry?.getAll?.(), activeProvider);
+ if (known) return known;
+
+ throw new Error(
+  `No usable openai-responses model: active model ${JSON.stringify(String(activeModel.id ?? ""))} ${reason}`,
+ );
+}
+
+function pickFromCatalog(list: unknown, activeProvider: string | undefined): ActiveModel | undefined {
+ if (!Array.isArray(list)) return undefined;
+ let best: ActiveModel | undefined;
+ let bestRank = 0;
+ for (const candidate of list) {
+  if (!isRecord(candidate) || nonemptyString(candidate.api) !== "openai-responses") continue;
+  if (candidate.id === SEARCH_MODEL_ID) return candidate;
+  const rank = activeProvider && candidate.provider === activeProvider ? 3 : candidate.provider === "openai" ? 2 : 1;
+  if (rank > bestRank) {
+   best = candidate;
+   bestRank = rank;
   }
  }
-
- const responses = candidates.filter((candidate) => nonemptyString(candidate.api) === "openai-responses");
- if (responses.length === 0) {
-  throw new Error(
-   `No usable openai-responses model: active model ${JSON.stringify(String(activeModel.id ?? ""))} ${reason}`,
-  );
- }
-
- const activeProvider = nonemptyString(activeModel.provider);
- const pick =
-  responses.find((candidate) => candidate.id === SEARCH_MODEL_ID) ??
-  (activeProvider ? responses.find((candidate) => candidate.provider === activeProvider) : undefined) ??
-  responses.find((candidate) => candidate.provider === "openai") ??
-  responses[0];
-
- return pick;
+ return best;
 }
 
 export async function resolveSearchProvider(
  ctx: unknown,
  signal?: AbortSignal,
 ): Promise<SearchProvider> {
+ signal?.throwIfAborted();
  const context = ctx as ExtensionContext;
 
  const activeModel = getActiveModel(ctx);
@@ -207,60 +216,63 @@ export async function resolveSearchProvider(
  const registry = getRegistry(context, providerId);
  let baseUrl = nonemptyString(model.baseUrl);
  let apiKey: string | undefined;
- let resolvedHeaders: Record<string, string> = {};
+ const headers: Record<string, string> = Object.create(null);
+ const { getApiKeyAndHeaders, getApiKey, getProviderAuth, resolveModelHeaders } = registry;
+ const hasCombinedResolver = typeof getApiKeyAndHeaders === "function";
+ const hasProviderResolver = typeof getProviderAuth === "function";
 
- if (typeof registry.getProviderAuth === "function") {
-  let auth: ProviderAuth | undefined;
-  try {
-   auth = await registry.getProviderAuth(providerId);
-  } catch (error) {
-   if (isAbortError(error)) throw error;
-   throw credentialsError(providerId, "getProviderAuth");
+ // Pi's model-level resolver includes configured model headers. OMP's legacy
+ // facade only includes provider-level headers, so resolve its model chain below.
+ if (typeof resolveModelHeaders !== "function") {
+  applyHeaders(headers, model.headers, "search model");
+ }
+ if (hasCombinedResolver) {
+  const result = await resolveCredentials(providerId, "getApiKeyAndHeaders", signal, () =>
+   getApiKeyAndHeaders.call(registry, model),
+  );
+  if (!isRecord(result) || typeof result.ok !== "boolean") {
+   throw credentialsError(providerId, "getApiKeyAndHeaders returned an invalid result");
   }
+  if (!result.ok) {
+   throw credentialsError(providerId, "getApiKeyAndHeaders returned an unsuccessful result");
+  }
+  apiKey = nonemptyString(result.apiKey) ?? nonemptyString(result.key);
+  applyHeaders(headers, result.headers, "resolved provider auth");
+  baseUrl = nonemptyString(result.baseUrl) ?? baseUrl;
+ } else if (hasProviderResolver) {
+  const auth = await resolveCredentials(providerId, "getProviderAuth", signal, () =>
+   getProviderAuth.call(registry, providerId),
+  );
   if (auth !== undefined && !isRecord(auth)) {
    throw credentialsError(providerId, "getProviderAuth returned an invalid result");
   }
   if (auth) {
    const fields = readProviderAuthFields(auth);
    apiKey = nonemptyString(fields.apiKey) ?? nonemptyString(fields.key);
-   resolvedHeaders = readHeaders(fields.headers, "resolved provider auth");
+   applyHeaders(headers, fields.headers, "resolved provider auth");
    baseUrl = nonemptyString(fields.baseUrl) ?? baseUrl;
   }
- } else {
-  let combinedKeyResolved = false;
-  if (typeof registry.getApiKeyAndHeaders === "function") {
-   let result: ApiKeyAndHeadersResult;
-   try {
-    result = await registry.getApiKeyAndHeaders(model);
-   } catch (error) {
-    if (isAbortError(error)) throw error;
-    throw credentialsError(providerId, "getApiKeyAndHeaders");
-   }
-   if (!isRecord(result) || typeof result.ok !== "boolean") {
-    throw credentialsError(providerId, "getApiKeyAndHeaders returned an invalid result");
-   }
-   if (result.ok !== true) {
-    throw credentialsError(providerId, "getApiKeyAndHeaders returned an unsuccessful result");
-   }
-   apiKey = nonemptyString(result.apiKey) ?? nonemptyString(result.key);
-   combinedKeyResolved = apiKey !== undefined;
-   resolvedHeaders = readHeaders(result.headers, "resolved provider auth");
-   baseUrl = nonemptyString(result.baseUrl) ?? baseUrl;
-  }
+ } else if (typeof getApiKey !== "function") {
+  throw credentialsError(providerId, "no supported credential resolver");
+ }
 
-  if (!combinedKeyResolved && typeof registry.getApiKey === "function") {
-   try {
-    apiKey = nonemptyString(await registry.getApiKey(model, undefined, { signal }));
-   } catch (error) {
-    if (isAbortError(error)) throw error;
-    throw credentialsError(providerId, "getApiKey");
-   }
-  } else if (
-   typeof registry.getApiKeyAndHeaders !== "function" &&
-   typeof registry.getApiKey !== "function"
-  ) {
-   throw credentialsError(providerId, "no supported credential resolver");
-  }
+ if (!apiKey && typeof getApiKey === "function" && (hasCombinedResolver || !hasProviderResolver)) {
+  apiKey = nonemptyString(
+   await resolveCredentials(providerId, "getApiKey", signal, () =>
+    getApiKey.call(registry, model, undefined, { signal }),
+   ),
+  );
+ }
+ if (typeof resolveModelHeaders === "function") {
+  applyHeaders(
+   headers,
+   await resolveCredentials(providerId, "resolveModelHeaders", signal, () =>
+    resolveModelHeaders.call(registry, model, signal),
+   ),
+   "resolved model",
+  );
+  // OMP reports an explicitly keyless provider with this sentinel.
+  if (apiKey === "N/A") apiKey = undefined;
  }
 
  if (!baseUrl) {
@@ -274,9 +286,6 @@ export async function resolveSearchProvider(
   model: SEARCH_MODEL_ID,
   baseUrl,
   apiKey,
-  headers: {
-   ...readHeaders(model.headers, "search model"),
-   ...resolvedHeaders,
-  },
+  headers,
  };
 }

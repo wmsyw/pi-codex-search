@@ -1,6 +1,6 @@
 {
   "name": "pi-codex-search",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "type": "module",
   "pi": {
@@ -24,16 +24,17 @@
     "check": "tsc --noEmit",
     "test": "bun test"
   },
+  "dependencies": {
+    "typebox": "1.3.27"
+  },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-coding-agent": "1.6.1",
     "@types/bun": "^1.3.4",
-    "typebox": "^1.3.7",
     "typescript": "^5.9.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
-    "@oh-my-pi/pi-coding-agent": "*",
-    "typebox": "*"
+    "@oh-my-pi/pi-coding-agent": "*"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {
